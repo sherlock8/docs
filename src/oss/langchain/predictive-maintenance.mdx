@@ -1,0 +1,728 @@
+---
+title: Build a predictive maintenance agent
+sidebarTitle: Predictive maintenance
+description: Use LangChain to build an agent that monitors equipment sensor data and generates maintenance recommendations before failures occur.
+---
+
+import ChatModelTabsPy from '/snippets/chat-model-tabs.mdx';
+import ChatModelTabsJS from '/snippets/chat-model-tabs-js.mdx';
+
+## Overview
+
+Predictive maintenance uses real-time sensor data from industrial equipment to identify potential failures before they occur, reducing downtime and repair costs. An LLM-based agent is well-suited for this task because it can:
+
+- Retrieve and interpret multi-dimensional sensor readings in plain language
+- Cross-reference current readings against historical baselines and past maintenance records
+- Reason about failure patterns and prioritize risk across a fleet of machines
+- Generate human-readable maintenance recommendations for operations teams
+
+In this tutorial, you will build an agent that monitors a set of simulated industrial machines and produces actionable maintenance alerts.
+
+### What you'll build
+
+At a high level, the agent will:
+
+<Steps>
+  <Step title="Fetch current sensor readings for a machine" />
+  <Step title="Retrieve the machine's maintenance history" />
+  <Step title="Analyze readings against thresholds to assess failure risk" />
+  <Step title="Log a maintenance alert when risk is high" />
+  <Step title="Summarize its findings in plain language" />
+</Steps>
+
+### Concepts
+
+This guide covers the following LangChain concepts:
+
+- [Agents](/oss/langchain/agents)
+- [Tools](/oss/langchain/tools)
+
+## Setup
+
+### Installation
+
+:::python
+
+This tutorial requires the `langchain` package:
+
+<CodeGroup>
+```bash pip
+pip install langchain
+```
+```bash conda
+conda install langchain -c conda-forge
+```
+</CodeGroup>
+:::
+
+:::js
+<CodeGroup>
+```bash npm
+npm install langchain
+```
+```bash yarn
+yarn add langchain
+```
+```bash pnpm
+pnpm add langchain
+```
+</CodeGroup>
+:::
+
+For more details, see the [installation guide](/oss/langchain/install).
+
+### LangSmith
+
+Set up [LangSmith](https://smith.langchain.com) to observe what is happening inside the agent. Then set the following environment variables:
+
+:::python
+<CodeGroup>
+```bash bash
+export LANGSMITH_TRACING="true"
+export LANGSMITH_API_KEY="..."
+```
+```python python
+import getpass
+import os
+
+os.environ["LANGSMITH_TRACING"] = "true"
+os.environ["LANGSMITH_API_KEY"] = getpass.getpass()
+```
+</CodeGroup>
+:::
+
+:::js
+<CodeGroup>
+```bash bash
+export LANGSMITH_TRACING="true"
+export LANGSMITH_API_KEY="..."
+```
+```typescript typescript
+process.env.LANGSMITH_TRACING = "true";
+process.env.LANGSMITH_API_KEY = "...";
+```
+</CodeGroup>
+:::
+
+### Components
+
+Select a chat model to power the agent:
+
+:::python
+<ChatModelTabsPy />
+:::
+
+:::js
+<ChatModelTabsJS />
+:::
+
+## 1. Define tools
+
+The agent uses three tools to interact with the equipment monitoring system. In a production deployment, these would call real APIs or time-series databases. Here, stub implementations simulate realistic responses.
+
+### `get_sensor_readings`
+
+Returns the latest sensor readings for a machine. Real implementations would query systems such as InfluxDB, AWS IoT, Azure IoT Hub, or a historian database.
+
+:::python
+```python
+from langchain.tools import tool
+
+
+@tool
+def get_sensor_readings(machine_id: str) -> dict:
+    """Fetch the latest sensor readings for the specified machine.
+
+    Returns a dictionary of sensor names to their current values and units.
+    """
+    # Stub: In practice, this would query a time-series database or IoT platform.
+    readings = {
+        "PM-001": {
+            "temperature_c": 87.4,
+            "vibration_mm_s": 6.2,
+            "pressure_bar": 4.1,
+            "rpm": 2980,
+            "oil_level_pct": 42.0,
+        },
+        "PM-002": {
+            "temperature_c": 71.0,
+            "vibration_mm_s": 1.8,
+            "pressure_bar": 5.0,
+            "rpm": 3000,
+            "oil_level_pct": 78.5,
+        },
+    }
+    return readings.get(
+        machine_id,
+        {"error": f"No data found for machine {machine_id}"},
+    )
+```
+:::
+
+:::js
+```typescript
+import { tool } from "langchain";
+import { z } from "zod";
+
+const getSensorReadings = tool(
+  async ({ machineId }) => {
+    // Stub: In practice, this would query a time-series database or IoT platform.
+    const readings: Record<string, Record<string, number>> = {
+      "PM-001": {
+        temperature_c: 87.4,
+        vibration_mm_s: 6.2,
+        pressure_bar: 4.1,
+        rpm: 2980,
+        oil_level_pct: 42.0,
+      },
+      "PM-002": {
+        temperature_c: 71.0,
+        vibration_mm_s: 1.8,
+        pressure_bar: 5.0,
+        rpm: 3000,
+        oil_level_pct: 78.5,
+      },
+    };
+    return readings[machineId] ?? { error: `No data found for machine ${machineId}` };
+  },
+  {
+    name: "get_sensor_readings",
+    description:
+      "Fetch the latest sensor readings for the specified machine. " +
+      "Returns a dictionary of sensor names to their current values and units.",
+    schema: z.object({
+      machineId: z.string().describe("The unique identifier of the machine"),
+    }),
+  }
+);
+```
+:::
+
+### `get_maintenance_history`
+
+Retrieves the last few maintenance events for a machine. Real implementations would query a CMMS (Computerized Maintenance Management System) such as SAP PM, IBM Maximo, or a custom database.
+
+:::python
+```python
+@tool
+def get_maintenance_history(machine_id: str, last_n: int = 3) -> list[dict]:
+    """Retrieve the most recent maintenance events for the specified machine.
+
+    Returns a list of maintenance records (most recent first), each containing
+    the date, type, and description of work performed.
+    """
+    # Stub: In practice, this would query a CMMS or maintenance database.
+    history = {
+        "PM-001": [
+            {
+                "date": "2024-11-10",
+                "type": "corrective",
+                "description": "Replaced bearing due to excessive vibration",
+            },
+            {
+                "date": "2024-09-15",
+                "type": "preventive",
+                "description": "Oil change and filter replacement",
+            },
+            {
+                "date": "2024-07-02",
+                "type": "preventive",
+                "description": "Routine inspection, no issues found",
+            },
+        ],
+        "PM-002": [
+            {
+                "date": "2024-12-01",
+                "type": "preventive",
+                "description": "Routine inspection, no issues found",
+            },
+        ],
+    }
+    records = history.get(machine_id, [])
+    return records[:last_n]
+```
+:::
+
+:::js
+```typescript
+const getMaintenanceHistory = tool(
+  async ({ machineId, lastN = 3 }) => {
+    // Stub: In practice, this would query a CMMS or maintenance database.
+    const history: Record<string, Array<{ date: string; type: string; description: string }>> = {
+      "PM-001": [
+        { date: "2024-11-10", type: "corrective", description: "Replaced bearing due to excessive vibration" },
+        { date: "2024-09-15", type: "preventive", description: "Oil change and filter replacement" },
+        { date: "2024-07-02", type: "preventive", description: "Routine inspection, no issues found" },
+      ],
+      "PM-002": [
+        { date: "2024-12-01", type: "preventive", description: "Routine inspection, no issues found" },
+      ],
+    };
+    const records = history[machineId] ?? [];
+    return records.slice(0, lastN);
+  },
+  {
+    name: "get_maintenance_history",
+    description:
+      "Retrieve the most recent maintenance events for the specified machine. " +
+      "Returns a list of maintenance records (most recent first).",
+    schema: z.object({
+      machineId: z.string().describe("The unique identifier of the machine"),
+      lastN: z.number().optional().default(3).describe("Number of records to return"),
+    }),
+  }
+);
+```
+:::
+
+### `log_maintenance_alert`
+
+Creates a maintenance alert in the ticketing system. Real implementations would call services such as ServiceNow, PagerDuty, or a custom alerting API.
+
+:::python
+```python
+@tool
+def log_maintenance_alert(
+    machine_id: str,
+    risk_level: str,
+    findings: str,
+    recommended_action: str,
+) -> str:
+    """Log a maintenance alert for the specified machine.
+
+    Args:
+        machine_id: Identifier of the machine requiring attention.
+        risk_level: One of 'low', 'medium', or 'high'.
+        findings: Summary of the sensor anomalies or issues detected.
+        recommended_action: Specific maintenance action to take.
+
+    Returns:
+        A confirmation string with the generated ticket ID.
+    """
+    # Stub: In practice, this would create a ticket in ServiceNow, PagerDuty, etc.
+    ticket_id = f"MAINT-{machine_id}-{risk_level.upper()[:1]}001"
+    return (
+        f"Alert logged (ticket {ticket_id}): [{risk_level.upper()}] {machine_id} — "
+        f"{findings} | Action: {recommended_action}"
+    )
+```
+:::
+
+:::js
+```typescript
+const logMaintenanceAlert = tool(
+  async ({ machineId, riskLevel, findings, recommendedAction }) => {
+    // Stub: In practice, this would create a ticket in ServiceNow, PagerDuty, etc.
+    const ticketId = `MAINT-${machineId}-${riskLevel.toUpperCase()[0]}001`;
+    return (
+      `Alert logged (ticket ${ticketId}): [${riskLevel.toUpperCase()}] ${machineId} — ` +
+      `${findings} | Action: ${recommendedAction}`
+    );
+  },
+  {
+    name: "log_maintenance_alert",
+    description:
+      "Log a maintenance alert for the specified machine when sensor readings " +
+      "indicate elevated risk of failure.",
+    schema: z.object({
+      machineId: z.string().describe("Identifier of the machine requiring attention"),
+      riskLevel: z.enum(["low", "medium", "high"]).describe("Assessed risk level"),
+      findings: z.string().describe("Summary of the sensor anomalies or issues detected"),
+      recommendedAction: z.string().describe("Specific maintenance action to take"),
+    }),
+  }
+);
+```
+:::
+
+## 2. Create the maintenance agent
+
+Now create the agent that will use these tools to diagnose equipment health:
+
+:::python
+```python
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+
+model = init_chat_model("claude-haiku-4-5-20251001")  # for example
+
+MAINTENANCE_AGENT_PROMPT = (
+    "You are an expert predictive maintenance engineer. "
+    "When asked to assess a machine, you must: "
+    "1. Fetch its current sensor readings. "
+    "2. Retrieve its recent maintenance history. "
+    "3. Analyze the readings for anomalies — consider normal operating ranges: "
+    "temperature < 85 °C, vibration < 5 mm/s, pressure 4–6 bar, oil level > 50 %. "
+    "4. If any reading is outside the normal range, log a maintenance alert with "
+    "the appropriate risk level and a specific recommended action. "
+    "5. Summarize your findings in plain language for the operations team."
+)
+
+maintenance_agent = create_agent(
+    model,
+    tools=[get_sensor_readings, get_maintenance_history, log_maintenance_alert],
+    system_prompt=MAINTENANCE_AGENT_PROMPT,
+)
+```
+:::
+
+:::js
+```typescript
+import { createAgent } from "langchain";
+
+const MAINTENANCE_AGENT_PROMPT = `
+You are an expert predictive maintenance engineer.
+When asked to assess a machine, you must:
+1. Fetch its current sensor readings.
+2. Retrieve its recent maintenance history.
+3. Analyze the readings for anomalies — consider normal operating ranges:
+   temperature < 85 °C, vibration < 5 mm/s, pressure 4–6 bar, oil level > 50 %.
+4. If any reading is outside the normal range, log a maintenance alert with
+   the appropriate risk level and a specific recommended action.
+5. Summarize your findings in plain language for the operations team.
+`.trim();
+
+const maintenanceAgent = createAgent({
+  model: llm,
+  tools: [getSensorReadings, getMaintenanceHistory, logMaintenanceAlert],
+  systemPrompt: MAINTENANCE_AGENT_PROMPT,
+});
+```
+:::
+
+## 3. Run the agent
+
+Invoke the agent with a natural language request to assess a machine:
+
+:::python
+```python
+query = "Assess the health of machine PM-001 and let me know if any action is needed."
+
+for step in maintenance_agent.stream(
+    {"messages": [{"role": "user", "content": query}]}
+):
+    for update in step.values():
+        for message in update.get("messages", []):
+            message.pretty_print()
+```
+:::
+
+:::js
+```typescript
+const query = "Assess the health of machine PM-001 and let me know if any action is needed.";
+
+const stream = await maintenanceAgent.stream({
+  messages: [{ role: "user", content: query }],
+});
+
+for await (const step of stream) {
+  for (const update of Object.values(step)) {
+    if (update && typeof update === "object" && "messages" in update) {
+      for (const message of (update as { messages: Array<{ toFormattedString(): string }> }).messages) {
+        console.log(message.toFormattedString());
+      }
+    }
+  }
+}
+```
+:::
+
+```
+================================== Ai Message ==================================
+Tool Calls:
+  get_sensor_readings (call_abc123)
+ Call ID: call_abc123
+  Args:
+    machine_id: PM-001
+  get_maintenance_history (call_def456)
+ Call ID: call_def456
+  Args:
+    machine_id: PM-001
+================================= Tool Message =================================
+Name: get_sensor_readings
+
+{"temperature_c": 87.4, "vibration_mm_s": 6.2, "pressure_bar": 4.1, "rpm": 2980, "oil_level_pct": 42.0}
+================================= Tool Message =================================
+Name: get_maintenance_history
+
+[{"date": "2024-11-10", "type": "corrective", "description": "Replaced bearing due to excessive vibration"}, ...]
+================================== Ai Message ==================================
+Tool Calls:
+  log_maintenance_alert (call_ghi789)
+ Call ID: call_ghi789
+  Args:
+    machine_id: PM-001
+    risk_level: high
+    findings: Temperature (87.4 °C) exceeds 85 °C threshold; vibration (6.2 mm/s) exceeds 5 mm/s threshold; oil level (42 %) is below 50 % minimum. Prior corrective work for vibration in November 2024 suggests recurring bearing issue.
+    recommended_action: Inspect and replace bearings; top up lubrication system; schedule urgent maintenance within 24 hours.
+================================= Tool Message =================================
+Name: log_maintenance_alert
+
+Alert logged (ticket MAINT-PM-001-H001): [HIGH] PM-001 — Temperature (87.4 °C) exceeds 85 °C threshold; ... | Action: Inspect and replace bearings; ...
+================================== Ai Message ==================================
+
+**Machine PM-001 — HIGH risk alert filed**
+
+Three readings are outside normal operating ranges:
+
+| Sensor | Current value | Normal range | Status |
+|--------|--------------|--------------|--------|
+| Temperature | 87.4 °C | < 85 °C | ⚠️ High |
+| Vibration | 6.2 mm/s | < 5 mm/s | ⚠️ High |
+| Oil level | 42 % | > 50 % | ⚠️ Low |
+
+This machine had a corrective maintenance event in November 2024 for excessive vibration, which suggests a recurring bearing problem. A maintenance alert (ticket **MAINT-PM-001-H001**) has been filed.
+
+**Recommended action:** Inspect and replace bearings, top up the lubrication system, and schedule urgent maintenance within 24 hours.
+```
+
+The agent fetched current readings and historical records in parallel, identified three out-of-range values, correlated the vibration spike with a prior bearing replacement, and logged a high-priority alert — all from a single natural language request.
+
+<Tip>
+To trace the full reasoning and tool-call chain, open your [LangSmith](https://smith.langchain.com) project after running the agent.
+</Tip>
+
+## Complete working example
+
+<Expandable title="View complete code" defaultOpen={false}>
+
+:::python
+```python
+"""
+Predictive Maintenance Agent Example
+
+An agent that monitors industrial equipment sensor data and produces
+actionable maintenance recommendations.
+"""
+
+from langchain.tools import tool
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+
+
+# ============================================================================
+# Step 1: Define tools
+# ============================================================================
+
+@tool
+def get_sensor_readings(machine_id: str) -> dict:
+    """Fetch the latest sensor readings for the specified machine."""
+    readings = {
+        "PM-001": {
+            "temperature_c": 87.4,
+            "vibration_mm_s": 6.2,
+            "pressure_bar": 4.1,
+            "rpm": 2980,
+            "oil_level_pct": 42.0,
+        },
+        "PM-002": {
+            "temperature_c": 71.0,
+            "vibration_mm_s": 1.8,
+            "pressure_bar": 5.0,
+            "rpm": 3000,
+            "oil_level_pct": 78.5,
+        },
+    }
+    return readings.get(machine_id, {"error": f"No data found for machine {machine_id}"})
+
+
+@tool
+def get_maintenance_history(machine_id: str, last_n: int = 3) -> list[dict]:
+    """Retrieve the most recent maintenance events for the specified machine."""
+    history = {
+        "PM-001": [
+            {"date": "2024-11-10", "type": "corrective", "description": "Replaced bearing due to excessive vibration"},
+            {"date": "2024-09-15", "type": "preventive", "description": "Oil change and filter replacement"},
+            {"date": "2024-07-02", "type": "preventive", "description": "Routine inspection, no issues found"},
+        ],
+        "PM-002": [
+            {"date": "2024-12-01", "type": "preventive", "description": "Routine inspection, no issues found"},
+        ],
+    }
+    return history.get(machine_id, [])[:last_n]
+
+
+@tool
+def log_maintenance_alert(
+    machine_id: str,
+    risk_level: str,
+    findings: str,
+    recommended_action: str,
+) -> str:
+    """Log a maintenance alert for the specified machine."""
+    ticket_id = f"MAINT-{machine_id}-{risk_level.upper()[:1]}001"
+    return (
+        f"Alert logged (ticket {ticket_id}): [{risk_level.upper()}] {machine_id} — "
+        f"{findings} | Action: {recommended_action}"
+    )
+
+
+# ============================================================================
+# Step 2: Create the maintenance agent
+# ============================================================================
+
+model = init_chat_model("claude-haiku-4-5-20251001")  # for example
+
+maintenance_agent = create_agent(
+    model,
+    tools=[get_sensor_readings, get_maintenance_history, log_maintenance_alert],
+    system_prompt=(
+        "You are an expert predictive maintenance engineer. "
+        "When asked to assess a machine, you must: "
+        "1. Fetch its current sensor readings. "
+        "2. Retrieve its recent maintenance history. "
+        "3. Analyze the readings for anomalies — consider normal operating ranges: "
+        "temperature < 85 °C, vibration < 5 mm/s, pressure 4–6 bar, oil level > 50 %. "
+        "4. If any reading is outside the normal range, log a maintenance alert with "
+        "the appropriate risk level and a specific recommended action. "
+        "5. Summarize your findings in plain language for the operations team."
+    ),
+)
+
+
+# ============================================================================
+# Step 3: Run the agent
+# ============================================================================
+
+if __name__ == "__main__":
+    query = "Assess the health of machine PM-001 and let me know if any action is needed."
+
+    print("Query:", query)
+    print("\n" + "=" * 80 + "\n")
+
+    for step in maintenance_agent.stream(
+        {"messages": [{"role": "user", "content": query}]}
+    ):
+        for update in step.values():
+            for message in update.get("messages", []):
+                message.pretty_print()
+```
+:::
+
+:::js
+```typescript
+/**
+ * Predictive Maintenance Agent Example
+ *
+ * An agent that monitors industrial equipment sensor data and produces
+ * actionable maintenance recommendations.
+ */
+
+import { tool, createAgent } from "langchain";
+import { z } from "zod";
+
+// ============================================================================
+// Step 1: Define tools
+// ============================================================================
+
+const getSensorReadings = tool(
+  async ({ machineId }) => {
+    const readings: Record<string, Record<string, number>> = {
+      "PM-001": { temperature_c: 87.4, vibration_mm_s: 6.2, pressure_bar: 4.1, rpm: 2980, oil_level_pct: 42.0 },
+      "PM-002": { temperature_c: 71.0, vibration_mm_s: 1.8, pressure_bar: 5.0, rpm: 3000, oil_level_pct: 78.5 },
+    };
+    return readings[machineId] ?? { error: `No data found for machine ${machineId}` };
+  },
+  {
+    name: "get_sensor_readings",
+    description: "Fetch the latest sensor readings for the specified machine.",
+    schema: z.object({ machineId: z.string() }),
+  }
+);
+
+const getMaintenanceHistory = tool(
+  async ({ machineId, lastN = 3 }) => {
+    const history: Record<string, Array<{ date: string; type: string; description: string }>> = {
+      "PM-001": [
+        { date: "2024-11-10", type: "corrective", description: "Replaced bearing due to excessive vibration" },
+        { date: "2024-09-15", type: "preventive", description: "Oil change and filter replacement" },
+        { date: "2024-07-02", type: "preventive", description: "Routine inspection, no issues found" },
+      ],
+      "PM-002": [
+        { date: "2024-12-01", type: "preventive", description: "Routine inspection, no issues found" },
+      ],
+    };
+    return (history[machineId] ?? []).slice(0, lastN);
+  },
+  {
+    name: "get_maintenance_history",
+    description: "Retrieve the most recent maintenance events for the specified machine.",
+    schema: z.object({
+      machineId: z.string(),
+      lastN: z.number().optional().default(3),
+    }),
+  }
+);
+
+const logMaintenanceAlert = tool(
+  async ({ machineId, riskLevel, findings, recommendedAction }) => {
+    const ticketId = `MAINT-${machineId}-${riskLevel.toUpperCase()[0]}001`;
+    return (
+      `Alert logged (ticket ${ticketId}): [${riskLevel.toUpperCase()}] ${machineId} — ` +
+      `${findings} | Action: ${recommendedAction}`
+    );
+  },
+  {
+    name: "log_maintenance_alert",
+    description: "Log a maintenance alert for the specified machine when sensor readings indicate elevated risk.",
+    schema: z.object({
+      machineId: z.string(),
+      riskLevel: z.enum(["low", "medium", "high"]),
+      findings: z.string(),
+      recommendedAction: z.string(),
+    }),
+  }
+);
+
+// ============================================================================
+// Step 2: Create the maintenance agent
+// ============================================================================
+
+const MAINTENANCE_AGENT_PROMPT = `
+You are an expert predictive maintenance engineer.
+When asked to assess a machine, you must:
+1. Fetch its current sensor readings.
+2. Retrieve its recent maintenance history.
+3. Analyze the readings for anomalies — consider normal operating ranges:
+   temperature < 85 °C, vibration < 5 mm/s, pressure 4–6 bar, oil level > 50 %.
+4. If any reading is outside the normal range, log a maintenance alert with
+   the appropriate risk level and a specific recommended action.
+5. Summarize your findings in plain language for the operations team.
+`.trim();
+
+const maintenanceAgent = createAgent({
+  model: llm,
+  tools: [getSensorReadings, getMaintenanceHistory, logMaintenanceAlert],
+  systemPrompt: MAINTENANCE_AGENT_PROMPT,
+});
+
+// ============================================================================
+// Step 3: Run the agent
+// ============================================================================
+
+const query = "Assess the health of machine PM-001 and let me know if any action is needed.";
+
+const stream = await maintenanceAgent.stream({
+  messages: [{ role: "user", content: query }],
+});
+
+for await (const step of stream) {
+  for (const update of Object.values(step)) {
+    if (update && typeof update === "object" && "messages" in update) {
+      for (const message of (update as { messages: Array<{ toFormattedString(): string }> }).messages) {
+        console.log(message.toFormattedString());
+      }
+    }
+  }
+}
+```
+:::
+
+</Expandable>
+
+## Next steps
+
+- Extend the agent with additional tools such as spare-parts lookup or work-order creation.
+- Connect the tools to real IoT platforms (AWS IoT, Azure IoT Hub) and CMMS systems (SAP PM, IBM Maximo).
+- Use [LangGraph](/oss/langgraph/overview) to build a stateful, long-running monitoring loop that continuously polls sensor data.
+- Add [human-in-the-loop review](/oss/langchain/human-in-the-loop) so operators can approve high-risk alerts before work orders are filed.
